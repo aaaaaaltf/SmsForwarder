@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="520" viewBox="0 0 960 520" role="img" aria-labelledby="title description">
   <title id="title">aaaaaaltf/SmsForwarder Star History</title>
-  <desc id="description">GitHub stars by date, last updated 2026-11-30</desc>
+  <desc id="description">GitHub stars by date, last updated 2026-12-01</desc>
   <style>
     .background { fill: #ffffff; }
     .grid { fill: none; stroke: #d8dee4; stroke-width: 1; }
@@ -26,11 +26,11 @@
   </style>
   <rect class="background" width="960" height="520" rx="8"/>
   <text class="heading" x="76" y="38">aaaaaaltf/SmsForwarder Star History</text>
-  <text class="subtitle" x="76" y="62">GitHub stars by date · updated 2026-11-30</text>
+  <text class="subtitle" x="76" y="62">GitHub stars by date · updated 2026-12-01</text>
   <text class="value" x="928" y="40" text-anchor="end">★ 0</text>
   <path class="grid" d="M 76 456.0 H 928"/><text class="label" x="64" y="460.0" text-anchor="end">0</text><path class="grid" d="M 76 92.0 H 928"/><text class="label" x="64" y="96.0" text-anchor="end">5K</text>
   
-  <path class="area" d="M 76.0 456.0 H 100.3 V 456.0 H 124.7 V 456.0 H 149.0 V 456.0 H 173.4 V 456.0 H 197.7 V 456.0 H 222.1 V 456.0 H 246.4 V 456.0 H 270.7 V 456.0 H 295.1 V 456.0 H 319.4 V 456.0 H 343.8 V 456.0 H 368.1 V 456.0 H 392.5 V 456.0 H 416.8 V 456.0 H 441.1 V 456.0 H 465.5 V 456.0 H 489.8 V 456.0 H 514.2 V 456.0 H 538.5 V 456.0 H 562.9 V 456.0 H 587.2 V 456.0 H 611.5 V 456.0 H 635.9 V 456.0 H 660.2 V 456.0 H 684.6 V 456.0 H 708.9 V 456.0 H 733.3 V 456.0 H 757.6 V 456.0 H 781.9 V 456.0 H 806.3 V 456.0 H 830.6 V 456.0 H 855.0 V 456.0 H 879.3 V 456.0 H 903.7 V 456.0 H 928.0 V 456.0 V 456 H 76.0 Z"/>
-  <path class="line" d="M 76.0 456.0 H 100.3 V 456.0 H 124.7 V 456.0 H 149.0 V 456.0 H 173.4 V 456.0 H 197.7 V 456.0 H 222.1 V 456.0 H 246.4 V 456.0 H 270.7 V 456.0 H 295.1 V 456.0 H 319.4 V 456.0 H 343.8 V 456.0 H 368.1 V 456.0 H 392.5 V 456.0 H 416.8 V 456.0 H 441.1 V 456.0 H 465.5 V 456.0 H 489.8 V 456.0 H 514.2 V 456.0 H 538.5 V 456.0 H 562.9 V 456.0 H 587.2 V 456.0 H 611.5 V 456.0 H 635.9 V 456.0 H 660.2 V 456.0 H 684.6 V 456.0 H 708.9 V 456.0 H 733.3 V 456.0 H 757.6 V 456.0 H 781.9 V 456.0 H 806.3 V 456.0 H 830.6 V 456.0 H 855.0 V 456.0 H 879.3 V 456.0 H 903.7 V 456.0 H 928.0 V 456.0"/>
+  <path class="area" d="M 76.0 456.0 H 99.7 V 456.0 H 123.3 V 456.0 H 147.0 V 456.0 H 170.7 V 456.0 H 194.3 V 456.0 H 218.0 V 456.0 H 241.7 V 456.0 H 265.3 V 456.0 H 289.0 V 456.0 H 312.7 V 456.0 H 336.3 V 456.0 H 360.0 V 456.0 H 383.7 V 456.0 H 407.3 V 456.0 H 431.0 V 456.0 H 454.7 V 456.0 H 478.3 V 456.0 H 502.0 V 456.0 H 525.7 V 456.0 H 549.3 V 456.0 H 573.0 V 456.0 H 596.7 V 456.0 H 620.3 V 456.0 H 644.0 V 456.0 H 667.7 V 456.0 H 691.3 V 456.0 H 715.0 V 456.0 H 738.7 V 456.0 H 762.3 V 456.0 H 786.0 V 456.0 H 809.7 V 456.0 H 833.3 V 456.0 H 857.0 V 456.0 H 880.7 V 456.0 H 904.3 V 456.0 H 928.0 V 456.0 V 456 H 76.0 Z"/>
+  <path class="line" d="M 76.0 456.0 H 99.7 V 456.0 H 123.3 V 456.0 H 147.0 V 456.0 H 170.7 V 456.0 H 194.3 V 456.0 H 218.0 V 456.0 H 241.7 V 456.0 H 265.3 V 456.0 H 289.0 V 456.0 H 312.7 V 456.0 H 336.3 V 456.0 H 360.0 V 456.0 H 383.7 V 456.0 H 407.3 V 456.0 H 431.0 V 456.0 H 454.7 V 456.0 H 478.3 V 456.0 H 502.0 V 456.0 H 525.7 V 456.0 H 549.3 V 456.0 H 573.0 V 456.0 H 596.7 V 456.0 H 620.3 V 456.0 H 644.0 V 456.0 H 667.7 V 456.0 H 691.3 V 456.0 H 715.0 V 456.0 H 738.7 V 456.0 H 762.3 V 456.0 H 786.0 V 456.0 H 809.7 V 456.0 H 833.3 V 456.0 H 857.0 V 456.0 H 880.7 V 456.0 H 904.3 V 456.0 H 928.0 V 456.0"/>
   <circle class="point" cx="928.0" cy="456.0" r="5"/>
 </svg>
