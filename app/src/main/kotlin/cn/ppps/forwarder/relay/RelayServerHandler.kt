@@ -872,8 +872,21 @@ object RelayServerHandler {
                         Log.w(TAG, "★ CMD_GET_TS_MEMBERS 取成员失败(返回空列表): ${t.message}")
                         emptyList()
                     }
-                    Log.i(TAG, "★ 收到 CMD_GET_TS_MEMBERS → 回吐 tailnet 成员 ${members.size} 个")
-                    RelayCommands.RSP_TS_MEMBERS to members.joinToString(",")
+                    // ★★★ 2026-11-26【方案A·自连识别】把本进程自己的 TS 节点地址一并回传：
+                    //   同一台手机上"控制端"与"被控端"是两个 tailnet 节点（如 100.96.212.67），
+                    //   控制端的成员快照会把它当普通外部设备，导致每 20 秒拨一次"自己"。
+                    //   格式：a,b,c;self=100.x.y.z  —— 旧控制端把整段当 CSV 解析时，
+                    //   `;self=` 段无法通过 IP 校验，会被自然忽略（向后兼容）。
+                    val selfIp = try {
+                        cn.ppps.forwarder.tailscale.TailscaleManager.getSelfIp()
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "★ CMD_GET_TS_MEMBERS 取本机 Self 失败(仅回成员): ${t.message}")
+                        null
+                    }
+                    val csv = if (selfIp.isNullOrEmpty()) members.joinToString(",")
+                              else members.joinToString(",") + ";self=" + selfIp
+                    Log.i(TAG, "★ 收到 CMD_GET_TS_MEMBERS → 回吐 tailnet 成员 ${members.size} 个, self=$selfIp")
+                    RelayCommands.RSP_TS_MEMBERS to csv
                 }
 
                 RelayCommands.CMD_CAMERA_STREAM_START -> {

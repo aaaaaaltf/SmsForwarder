@@ -1768,12 +1768,10 @@ class ServerFragment : BaseFragment<FragmentServerBinding?>(), View.OnClickListe
             cn.ppps.forwarder.permission.OpenResult.OPENED -> {
                 val mfr = (android.os.Build.MANUFACTURER ?: "").lowercase()
                 if (mfr.contains("huawei") || mfr.contains("honor")) {
-                    // ★ 2026-11-15 真机取证（CET-AL00 / Android 12）：应用信息页里并没有
-                    //   "应用启动管理"入口，旧文案「请点耗电管理 → 应用启动管理」会让人找不到。
-                    //   现在点名本机型号 + 给出系统设置里的真实路径。
+                    // ★ 2026-11-30 华为分支现在直接打开「手机管家」，文案随之修正
+                    //   （旧文案说"已打开应用信息页"，与新版跳转目标不符）。
                     XToastUtils.toast(
-                        "已打开「${cn.ppps.forwarder.permission.RomType.deviceModel()}」应用信息页；" +
-                                "请到 设置 → 应用和服务 → 应用启动管理 → SmsForwarder → 关闭「自动管理」，" +
+                        "已打开手机管家；请点「应用启动管理」→ 找到 SmsForwarder → 关闭「自动管理」，" +
                                 "把 自启动 / 关联启动 / 后台活动 三项都打开"
                     )
                 } else {

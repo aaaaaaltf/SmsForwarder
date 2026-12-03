@@ -116,7 +116,11 @@ android {
 
         // ★ 2026-10-09（配置中心 P3）：ABI 列表读"单旋钮" appAbis（文件头定义），不再手写两份
         ndk {
-            abiFilters(*appAbis)
+            // ★ 2026-11-26：单 ABI 时不能同时设 ndk.abiFilters 与 splits.include（AGP 8 冲突），
+            //   单 ABI 交给 splits.include（产物名仍是 SmsF_..._arm64-v8a_....apk）。
+            if (appAbis.size() > 1) {
+                abiFilters(*appAbis)
+            }
         }
     }
 
@@ -198,7 +202,8 @@ android {
             enable true
             reset()
             include(*appAbis)
-            universalApk true
+            // ★ 2026-11-26：单 ABI 时不产 universal（内容与唯一 ABI 包重复，白花一次打包时间）
+            universalApk (appAbis.size() > 1)
         }
     }
     def abiCodes = ['universal': 1, 'armeabi-v7a': 2, 'arm64-v8a': 3, 'x86': 4, 'x86_64': 5]

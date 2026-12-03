@@ -52,8 +52,30 @@ object LocationTrackStore {
     /**
      * 精度阈值（米）：hAcc ≥ 该值的粗定位点直接拒绝（2026-11-17，2026-11-21 由 > 改为 ≥）。
      * 华为实测中 SDK 会返回 hAcc 恰好 500.0、坐标恒定的兜底点，用 > 会把它放行并污染轨迹。
+     * 2026-11-25 由 500 收紧到 200；2026-11-28 再收紧到 60：
+     *   ★【BUG A】实测手机静止时会在两个相距 60.7m 的坐标间来回跳，其中一端 hAcc=100。
+     *   只要噪声 >25m 就会被"判重"放行、还会通过 noteLocationMoved 反向续期"运动"状态，
+     *   形成"漂移自持"（GPS 反复开、假轨迹）。
+     *   ★ 2026-11-30 起改为按来源/运动状态分级（见 onLocation 中的 maxHacc），
+     *   常量仅保留作为"静止 GPS"的基准值。
      */
-    const val MAX_HACC_METERS = 500.0f
+    const val MAX_HACC_METERS = 60.0f
+
+    /** 静止 GPS 点的精度上限（米）。 */
+    private const val STATIC_MAX_HACC = 50.0f
+    /** 运动中 GPS 点的精度上限（米）：车内遮挡常见 80~120m，但位移真实，拒掉会画成直线。 */
+    private const val MOVING_MAX_HACC = 150.0f
+    /** network 点精度上限（米）：华为网络定位 hAcc=50 时实际偏差可达 150m。 */
+    private const val NETWORK_MAX_HACC = 30.0f
+
+    /**
+     * ★★★ 2026-11-28【BUG C】每次定位启动后的"热身期"：该窗口内只接受 hAcc < 50m 的点。
+     *   实测精度切换重启后，LocationClient 会先回一帧**缓存旧坐标**（hAcc 与重启前完全相同），
+     *   随后才是精度很差的真实 fix（hAcc=100、与旧点差 56.9m）—— 旧版"首个合格点即关门"
+     *   会被缓存帧绕过。改为固定时间窗口，既能挡住坏点，又不影响运动中的正常取点。
+     */
+    private const val FIRST_FIX_MAX_HACC = 50.0f
+    private const val STARTUP_GATE_MS = 20_000L
 
     /** 轨迹数据最长保留 6 个月（180 天） */
     private const val MAX_AGE_MS = 180L * 24 * 60 * 60 * 1000L
@@ -70,8 +92,18 @@ object LocationTrackStore {
     private var lastSampleAt = 0L
     private var lastLng = Double.NaN
     private var lastLat = Double.NaN
+    /** ★ 2026-11-28【BUG C】启动热身期截止时刻（ms）；期间 hAcc≥50 的点一律拒绝。 */
+    @Volatile private var startupGateUntilMs = 0L
 
     private fun file(ctx: Context): File = File(ctx.filesDir, FILE_NAME)
+
+    /**
+     * ★ 2026-11-28【BUG C】每次定位客户端启动（含冷启动与精度切换重启）后调用，
+     *   开启固定 20 秒的"热身期"：只接受 hAcc<50m 的点，避免重启瞬间的缓存帧/坏点入库。
+     */
+    fun onClientStarted() {
+        startupGateUntilMs = System.currentTimeMillis() + STARTUP_GATE_MS
+    }
 
     /**
      * 定位回调入口：由 LocationService 每次定位成功时调用。
@@ -110,8 +142,28 @@ object LocationTrackStore {
             reject("HACC_UNKNOWN", extra = "hAcc=" + hAcc)
             return
         }
-        if (hAcc >= MAX_HACC_METERS) {
-            reject("HACC_TOO_LARGE", extra = "limit=" + MAX_HACC_METERS)
+        // ★★★ 2026-11-30【动态精度门槛】固定 60m 会把"开车时 hAcc 84~86m"的点全拒掉，
+        //   导致整段车程只剩起终点，地图上画成一条长直线（真机 11-30 08:14→09:33 的 1.86km 直线）。
+        //   按来源/运动状态分级：
+        //     network → 30m：华为网络定位上报 hAcc=50.0 但实际偏差约 150m，曾造成静止往复假轨迹；
+        //     运动中 GPS → 150m：车内遮挡时精度 80~120m，但位移是真实的大尺度移动，值得记录；
+        //     静止 GPS → 50m：静止时只信高精度点，避免漂移入库。
+        val isNetwork = provider.equals("network", ignoreCase = true)
+        val movingNow = MotionDetector.isMoving()
+        val maxHacc = when {
+            isNetwork -> NETWORK_MAX_HACC
+            movingNow -> MOVING_MAX_HACC
+            else -> STATIC_MAX_HACC
+        }
+        if (hAcc >= maxHacc) {
+            reject("HACC_TOO_LARGE", extra = "limit=" + maxHacc + " provider=" + provider + " moving=" + movingNow)
+            return
+        }
+        // ★★★ 2026-11-28【BUG C】启动热身期（每次定位启动后 20 秒）：只接受 hAcc<50m 的点。
+        //   实测精度切换重启后先是"缓存旧坐标帧"，紧接着才是 hAcc=100 的坏 fix；旧版"首个合格点
+        //   即关门"会被缓存帧绕过。改成固定时间窗口后，坏点窗口内的点一律拒绝，窗口外恢复常态。
+        if (System.currentTimeMillis() < startupGateUntilMs && hAcc >= FIRST_FIX_MAX_HACC) {
+            reject("FIRST_FIX_LOW_ACCURACY", extra = "limit=" + FIRST_FIX_MAX_HACC)
             return
         }
         try {

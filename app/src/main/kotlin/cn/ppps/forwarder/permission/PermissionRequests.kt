@@ -247,26 +247,18 @@ object OemGuide {
         //   不再连续尝试 3 个受限组件、也不再把用户丢回原页面。
         val mfr = (android.os.Build.MANUFACTURER ?: "").lowercase()
         if (mfr.contains("huawei") || mfr.contains("honor")) {
-            // ★ 2026-11-15 真机实测（CET-AL00 / Android 12）：StartupNormalAppListActivity 与
-            //   StartupAppControlActivity 都要求 com.huawei.permission.external_app_settings.USE_COMPONENT，
-            //   第三方 App（甚至 adb shell）直接 am start 就抛 SecurityException。
-            //   但老版本 EMUI（9/10）该页仍可直达，所以先尝试一次，失败再退回应用信息页；
-            //   无论哪种情况都不能假装"已打开启动管理页"（调用方会据此给出手工路径）。
-            val hw = ComponentName(
-                "com.huawei.systemmanager",
-                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
-            )
-            try {
-                val i = Intent().setComponent(hw)
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                ctx.startActivity(i)
-                Log.i(TAG, "华为/荣耀：已直达启动管理页（老版本 EMUI）")
+            // ★★★ 2026-11-30 真机取证（CET-AL00 / HarmonyOS 12，日志 OemGuide 18:56）：
+            //   旧逻辑先 startActivity(StartupNormalAppListActivity)。该组件在鸿蒙上**不抛异常**，
+            //   只是界面根本打不开（系统静默拒绝），代码却据此 `return OPENED` 并打出
+            //   "已直达启动管理页（老版本 EMUI）" —— 于是永远走不到后面的手机管家分支，
+            //   用户点击"去开启"后什么都看不到。这里不再尝试受限子页，直接打开手机管家主界面。
+            if (PermissionRequests.openHuaweiSystemManager(ctx)) {
+                Log.i(TAG, "华为/荣耀：已打开手机管家主界面（应用启动管理入口）")
                 return OpenResult.OPENED
-            } catch (t: Throwable) {
-                Log.w(TAG, "华为/荣耀：启动管理页被系统权限拒绝(${t.message})，改为打开应用信息页")
             }
+            Log.w(TAG, "华为/荣耀：手机管家打不开，退回应用详情页")
             PermissionRequests.openAppDetails(ctx)
-            return OpenResult.OPENED
+            return OpenResult.FAILED
         }
         val all = candidates().map { ComponentName(it.first, it.second) }
         val resolved = resolveComponent(ctx)
@@ -354,12 +346,63 @@ object PermissionRequests {
     }
 
     /**
+     * ★★★ 2026-11-30 打开华为「手机管家」主界面。
+     *   背景：HarmonyOS 上「自启动管理/应用启动管理」子页要求系统权限，第三方 App 直接
+     *   startActivity 会抛 SecurityException；「省电模式」子页在不同版本也被裁剪。
+     *   手机管家主界面是导出的 launcher 页，稳定可用——用户在主界面点「应用启动管理」或
+     *   「省电」即可，因此两项设置统一先落到这里。
+     *   先试显式 MainScreenActivity（EMUI / HarmonyOS 通用），失败再用系统 launcher intent。
+     */
+    fun openHuaweiSystemManager(ctx: Context): Boolean {
+        val pkg = "com.huawei.systemmanager"
+        val candidates = listOf(
+            "com.huawei.systemmanager.mainscreen.MainScreenActivity",
+            "com.huawei.systemmanager.MainActivity",
+        )
+        for (cls in candidates) {
+            try {
+                val intent = Intent().setComponent(ComponentName(pkg, cls))
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (ctx.packageManager.resolveActivity(intent, 0) != null) {
+                    ctx.startActivity(intent)
+                    Log.i(TAG, "★ 已打开华为手机管家: $pkg/$cls")
+                    return true
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "打开华为手机管家 $pkg/$cls 失败: ${t.message}")
+            }
+        }
+        return try {
+            val launch = ctx.packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(launch)
+                Log.i(TAG, "★ 已通过 launcher intent 打开华为手机管家")
+                true
+            } else {
+                Log.w(TAG, "华为手机管家无 launcher intent")
+                false
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "launcher intent 打开华为手机管家失败: ${t.message}")
+            false
+        }
+    }
+
+    /**
      * ★ 2026-10-26 华为/荣耀「电池 → 更多电池设置」页。
      * 用户点名的"休眠时始终保持网络连接"就在该页，但 EMUI 没有公开 API 供三方应用读写，
      * 只能尽力把用户送到最接近的系统页（组件名逐级探测，全部失败退回应用详情页）。
      */
     fun openHuaweiBatterySettings(ctx: Context): OpenResult {
         if (RomType.isHuawei) {
+            // ★★★ 2026-11-30 用户要求：省电项在华为系统下先打开「手机管家」。
+            //   电源子页在 HarmonyOS 上同样可能"resolve 得到但打不开"（与自启动页一致），
+            //   只有手机管家主界面稳定可用，用户在主界面点「省电」即可。
+            if (openHuaweiSystemManager(ctx)) {
+                Log.i(TAG, "★ 已打开华为手机管家主界面（省电入口）")
+                return OpenResult.OPENED
+            }
             val candidates = listOf(
                 "com.huawei.systemmanager" to "com.huawei.systemmanager.power.ui.HwPowerManagerActivity",
                 "com.huawei.systemmanager" to "com.huawei.systemmanager.power.ui.PowerMainActivity",

@@ -1,6 +1,8 @@
 package cn.ppps.forwarder.service
 
 import android.annotation.SuppressLint
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -42,27 +44,69 @@ class LocationService : Service() {
      */
     private val GEOCODE_MOVE_DEG = 0.0003
 
-    /** ★ 2026-11-17 省电：静止 60 秒后停定位 SDK；10 秒巡检，60 秒写一次心跳 */
+    /**
+     * ★ 2026-11-24 省电：巡检 10 秒 → 30 秒，心跳 60 秒 → 5 分钟。
+     *   巡检只负责"静止停 SDK / 精度匹配"，30 秒精度足够；心跳日志按"只记关键节点"要求放慢。
+     */
     private val LOCATION_IDLE_STOP_MS = 60_000L
-    private val IDLE_WATCH_INTERVAL_MS = 10_000L
-    private val HEARTBEAT_INTERVAL_MS = 60_000L
+    private val IDLE_WATCH_INTERVAL_MS = 30_000L
+    private val HEARTBEAT_INTERVAL_MS = 300_000L
     private val MOTION_WAKE_COOLDOWN_MS = 10_000L
     private val ACCURACY_SWITCH_COOLDOWN_MS = 10_000L
+    /** ★★★ 2026-11-27【BUG1】已启动会话里"升级到 GPS"的最短间隔（配合 30s 连续运动探测窗口）。 */
+    private val MOTION_ACCURACY_UPGRADE_COOLDOWN_MS = 20_000L
     /** ★ 2026-11-20 运动态 GPS 回调间隔：5 秒（原 30 秒太稀，移动中轨迹会拉直线） */
     private val MOTION_MIN_TIME_MS = 5_000L
     /**
      * ★ 2026-11-22 方案C：运动持续该时长仍没有 ≥25 米真实位移 ⇒ 判为「原地活动」，
      *   从高精度 GPS 退回低精度（不停 SDK，仍能感知真实移动后自动升回 GPS）。
+     * ★ 2026-12-03【零产点 GPS】原为 120 秒：每次无位移重试都要空转 2 分钟 GPS（12-03 实测
+     *   90 个 GPS 会话里 65 个零产点、共 96 分钟）。正常步行 25 米只需 15~20 秒，
+     *   75 秒足以覆盖慢走；把观察窗口缩短到 75 秒，每次空转少 45 秒。
      */
-    private val MOVING_NO_DISPLACE_DOWNGRADE_MS = 120_000L
+    private val MOVING_NO_DISPLACE_DOWNGRADE_MS = 75_000L
+
+    /**
+     * ★ 2026-11-22：降精度后必须周期性回到 GPS 试探，否则华为 network 只给恒定兜底点
+     *   （hAcc=500 被精度过滤拒绝）⇒ noteLocationMoved 永不触发 ⇒ 高精度永久锁死。
+     * ★ 2026-12-02【指数退避】原来的固定 3 分钟会让"长时间原地活动"每小时开 20 次 GPS
+     *   （12-02 真机：83/107 个 GPS 会话零产点、空转 153 分钟）。
+     *   改为 3 → 6 → 12 → 30 分钟逐级退避，一旦真实走出 25 米立即复位到 3 分钟。
+     */
+    private val HIGH_ACCURACY_RETRY_MS = 180_000L
+    private val HIGH_ACCURACY_RETRY_MAX_MS = 1_800_000L
+    /** 当前退避间隔（真实位移后复位为 HIGH_ACCURACY_RETRY_MS） */
+    private var highAccuracyRetryMs = 180_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var idleWatchPosted = false
     private var heartbeatTicks = 0
     private var lastMotionWakeStartAt = 0L
+    /** ★ 2026-11-27【BUG1】最近一次定位精度切换时刻，用于抑制运动事件引起的 2 秒级抖动升级。 */
+    private var lastAccuracyChangeAt = 0L
     private var lastAccuracySwitchAt = 0L
     /** 当前已下发给 LocationClient 的精度；-1 表示尚未启动/未知 */
     private var clientAccuracy = -1
+    /** ★ 2026-11-22 方案C：原地活动降精度的起始时间；0 表示当前未处于降精度状态 */
+    private var downgradeStartedAt = 0L
+
+    // ★★★ 2026-11-30【冻结定位检测】真机 11-29 18:36~19:05 连续 30 分钟回调同一坐标、
+    //   hAcc=25、motionSensor 一直报 moving —— 位置被"冻住"，整段车程只剩一条直线。
+    //   这里跟踪回调坐标：运动中长时间（≥2 分钟）纹丝不动 ⇒ 判定定位卡死，强制重启一次客户端。
+    //   ★ 2026-12-01 真机 08:18~08:28 再次复现：10 分钟里坐标只在 ~15m 内抖动（GPS 噪声），
+    //   "相邻两次是否移动 5m"的旧判定每次都被抖动重置，永远触发不了。改为"锚点位移"判定：
+    //   只要相对锚点 <40m 持续 2 分钟且确实在动 ⇒ 判定卡死。
+    private var lastFixLat = 0.0
+    private var lastFixLng = 0.0
+    private var lastFixAt = 0L
+    private var fixStuckSince = 0L
+    private var lastStuckRestartAt = 0L
+    /** 卡死判定锚点（相对它判断是否原地打转） */
+    private var anchorLat = 0.0
+    private var anchorLng = 0.0
+    private var anchorAt = 0L
+    /** 卡死重启后强制 GPS 保持到该时刻（期间 highAccuracyActive 强制为 true） */
+    private var forceGpsUntil = 0L
 
     private val idleWatchRunnable = object : Runnable {
         override fun run() {
@@ -98,6 +142,10 @@ class LocationService : Service() {
 
     companion object {
         var isRunning = false
+
+        /** ★ 2026-11-28【BUG B】Doze 后备巡检：闹钟到点唤醒服务做一次"静止即停"检查。 */
+        private const val ACTION_IDLE_CHECK = "cn.ppps.forwarder.action.LOCATION_IDLE_CHECK"
+        private const val IDLE_ALARM_REQUEST_CODE = 0x1D1E
     }
 
     override fun onBind(p0: Intent?): IBinder? {
@@ -124,6 +172,8 @@ class LocationService : Service() {
             intent.action == ACTION_START && !isRunning -> startService()
             intent.action == ACTION_STOP && isRunning -> stopService()
             intent.action == ACTION_RESTART -> restartLocation()
+            // ★ 2026-11-28【BUG B】AlarmManager 后备巡检（Doze 下 Handler 会被冻结）
+            intent.action == ACTION_IDLE_CHECK -> mainHandler.post { onIdleAlarm() }
         }
         return START_STICKY
     }
@@ -207,6 +257,15 @@ class LocationService : Service() {
                         } catch (e: Exception) {
                             Log.w(TAG, "记录轨迹异常: ${e.message}")
                         }
+                        // ★ 2026-11-30 冻结定位检测：运动中坐标长期不变 ⇒ 重启定位客户端
+                        detectStuckFix(location, hAcc)
+                        // ★★★ 2026-12-03【停采延迟】真机 12-03 有 8 次停采延迟 >120 秒（最大 196 秒）：
+                        //   30 秒巡检在 Doze/主线程繁忙时被推迟，静止后要等很久才停 SDK。
+                        //   这里在每帧定位回调上顺手检查一次（仅当已静止达标），
+                        //   把延迟压到"下一帧到达即停"，正常情况下 60~75 秒内完成。
+                        if (cn.ppps.forwarder.relay.MotionDetector.isIdleFor(LOCATION_IDLE_STOP_MS)) {
+                            mainHandler.post { checkIdleStop() }
+                        }
                     }
                 })
 
@@ -252,6 +311,8 @@ class LocationService : Service() {
 
     private fun stopService() {
         cancelIdleWatch()
+        // ★ 2026-11-28【BUG B】服务彻底停止时撤掉 Doze 后备闹钟，避免无谓唤醒/复活
+        cancelIdleAlarm()
         TrackDebugLog.event(
             "LOCATION_SERVICE_STOP",
             "clientStarted" to App.LocationClient.isStarted(),
@@ -290,7 +351,126 @@ class LocationService : Service() {
         mainHandler.removeCallbacks(idleWatchRunnable)
     }
 
+    /**
+     * ★★★ 2026-11-28【BUG B】Doze 后备巡检。
+     *   真机实测：05:01:15 启动低精度定位后，mainHandler 的 30 秒巡检在 Doze 下被冻结，
+     *   直到 06:01:16 才执行（整整 60 分钟），期间手机完全静止、没有任何回调。
+     *   这里用 setAndAllowWhileIdle 排一个"静止检查"闹钟：Doze 下系统仍会唤醒进程执行
+     *   （允许的后备间隔约 9 分钟），静止后最晚约 9 分钟内停掉定位。
+     *   每次启动定位都会重排，所以运动期间这个闹钟不会造成额外唤醒。
+     */
+    private fun scheduleIdleAlarm(delayMs: Long = LOCATION_IDLE_STOP_MS + 5_000L) {
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val pi = idleCheckPendingIntent() ?: return
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + delayMs, pi)
+        } catch (e: Exception) {
+            Log.w(TAG, "scheduleIdleAlarm: ${e.message}")
+        }
+    }
+
+    private fun cancelIdleAlarm() {
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val pi = idleCheckPendingIntent() ?: return
+            am.cancel(pi)
+        } catch (e: Exception) {
+            Log.w(TAG, "cancelIdleAlarm: ${e.message}")
+        }
+    }
+
+    private fun idleCheckPendingIntent(): PendingIntent? = try {
+        PendingIntent.getService(
+            this, IDLE_ALARM_REQUEST_CODE,
+            Intent(this, LocationService::class.java).setAction(ACTION_IDLE_CHECK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    } catch (e: Exception) {
+        Log.w(TAG, "idleCheckPendingIntent: ${e.message}")
+        null
+    }
+
+    /** 闹钟到点：做一次静止检查；仍在动则续排下一次。 */
+    private fun onIdleAlarm() {
+        if (!isRunning || !SettingUtils.enableLocation) {
+            cancelIdleAlarm()
+            return
+        }
+        TrackDebugLog.event(
+            "IDLE_ALARM_CHECK",
+            "clientStarted" to App.LocationClient.isStarted(),
+            "moving" to cn.ppps.forwarder.relay.MotionDetector.isMoving()
+        )
+        checkIdleStop()
+        if (isRunning && App.LocationClient.isStarted()) {
+            scheduleIdleAlarm(IDLE_WATCH_INTERVAL_MS)
+        }
+    }
+
     /** 静止超过门限：只停定位 SDK；MotionDetector 和位置缓存继续保留。 */
+    /**
+     * ★★★ 2026-11-30 / 2026-12-01【冻结定位检测 + 自愈】
+     *   现场 1：11-29 18:36~19:05 连续 30 分钟回调同一坐标（hAcc=25、motionSensor 一直 moving），
+     *   所有点 DIST_TOO_SMALL 被拒，最后一段 770m 直接"跳"过去 —— 地图上一条直线。
+     *   现场 2：12-01 08:18~08:28 坐标只在 ~15m 内抖动，旧判定（相邻 5m）被抖动不断重置，
+     *   2 分钟/3 分钟的兜底一次都没触发；08:28:50 恢复时直接跳出 318m。
+     *
+     *   判定：相对锚点位移 <40m 持续 ≥2 分钟，且 fix 新鲜（≤30 秒）并自带速度 >2m/s。
+     *   ★ 2026-12-02：不再用运动传感器兜底（12-02 夜间/桌面误触发 30 次）；速度缺失或为 0
+     *   一律不自救，避免"静止被拿起"也开 GPS。
+     *   自愈：强制以【高精度 GPS】重启定位客户端，并把「强制 GPS」保持 3 分钟。
+     *   3 分钟内最多重启一次，静止/隧道无回调时不会空转。
+     */
+    private fun detectStuckFix(location: Location, hAcc: Float) {
+        try {
+            val now = System.currentTimeMillis()
+            val lat = location.latitude
+            val lng = location.longitude
+            // fix 自带的定位时间：缓存帧的 time 会是旧的，不能拿它的 speed 当"没在动"
+            val fixAgeMs = if (location.time > 0L) now - location.time else -1L
+            if (anchorAt <= 0L) {
+                anchorLat = lat; anchorLng = lng; anchorAt = now
+                lastFixLat = lat; lastFixLng = lng; lastFixAt = now
+                return
+            }
+            val d = FloatArray(1)
+            Location.distanceBetween(anchorLat, anchorLng, lat, lng, d)
+            if (d[0] > 40f) {
+                // 真移动了：锚点前移，重新计时
+                anchorLat = lat; anchorLng = lng; anchorAt = now
+                fixStuckSince = 0L
+                lastFixLat = lat; lastFixLng = lng; lastFixAt = now
+                return
+            }
+            lastFixLat = lat; lastFixLng = lng; lastFixAt = now
+            val anchorMs = now - anchorAt
+            if (anchorMs < 120_000L) return
+            if (now - lastStuckRestartAt < 180_000L) return
+            // ★ 2026-12-02【只在真正开车/快走时才自救】12-02 实测 30 次卡死重启里，
+            //   夜间 3 次是"静止 + 运动传感器误报"触发的（每次强制 GPS 5 分钟，纯浪费）。
+            //   现在要求 fix 新鲜（≤30 秒）且自带速度 >2m/s；没有速度值的缓存帧一律不自救
+            //   （速度缺失时无法区分"在开车"与"在桌上被拿起"，宁可不开 GPS）。
+            val speed = if (location.hasSpeed() && fixAgeMs in 0..30_000L) location.speed else -1f
+            if (speed < 0f) return
+            if (speed <= 2.0f) return
+            lastStuckRestartAt = now
+            fixStuckSince = 0L
+            anchorLat = lat; anchorLng = lng; anchorAt = now
+            forceGpsUntil = now + 3 * 60_000L
+            TrackDebugLog.event(
+                "GPS_STUCK_RESTART",
+                "lat" to lat, "lng" to lng, "anchorMs" to anchorMs,
+                "distM" to d[0], "fixAgeMs" to fixAgeMs, "speed" to speed, "hAcc" to hAcc
+            )
+            Log.w(TAG, "定位 ${anchorMs}ms 内位移仅 ${d[0]}m(fixAge=${fixAgeMs}ms speed=$speed hAcc=$hAcc)，强制 GPS 重启")
+            mainHandler.post {
+                startLocationClient("GPS_STUCK_RESTART", force = true, forceHighAccuracy = true)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "detectStuckFix: ${e.message}")
+        }
+    }
+
     private fun checkIdleStop() {
         if (!isRunning || !SettingUtils.enableLocation) return
         if (!App.LocationClient.isStarted()) return
@@ -313,6 +493,8 @@ class LocationService : Service() {
         Log.i(TAG, "★ 静止 ${LOCATION_IDLE_STOP_MS}ms，停止定位SDK（保留运动检测和位置缓存）")
         App.LocationClient.stopLocation()
         clientAccuracy = -1
+        // ★ 2026-11-28【BUG B】已经停采，撤掉 Doze 后备闹钟
+        cancelIdleAlarm()
     }
 
     /** 加速度 / trigger sensor 检测到运动：重新拉起定位，并确保切到运动态精度。 */
@@ -333,6 +515,30 @@ class LocationService : Service() {
             return
         }
         val now = System.currentTimeMillis()
+        // ★★★ 2026-11-27【BUG1】已启动且本轮不需要升 GPS：不在这里重启。
+        //   降精度/停 SDK 交给 30 秒巡检 ensureAccuracyMatchesMotion，避免"拿起手机 →
+        //   低精度重启 → 30 秒后升 GPS → 放下再拿起"的 stop/start 抖动（真机 14 时 10 次切换）。
+        if (started && target != Criteria.ACCURACY_FINE) {
+            TrackDebugLog.event(
+                "MOTION_WAKE_SKIPPED",
+                "source" to source,
+                "reason" to "NO_UPGRADE_NEEDED",
+                "targetAccuracy" to target,
+                "clientAccuracy" to clientAccuracy
+            )
+            return
+        }
+        // ★★★ 2026-11-27【BUG1】刚切过精度 20 秒内不再升级：杀掉 2 秒级的 GPS/低精度来回切换
+        //   （真机日志 14:22:43 auto → 14:22:45 gps）。
+        if (started && now - lastAccuracyChangeAt < MOTION_ACCURACY_UPGRADE_COOLDOWN_MS) {
+            TrackDebugLog.event(
+                "MOTION_WAKE_SKIPPED",
+                "source" to source,
+                "reason" to "ACCURACY_UPGRADE_COOLDOWN",
+                "gapMs" to (now - lastAccuracyChangeAt)
+            )
+            return
+        }
         if (!started && now - lastMotionWakeStartAt < MOTION_WAKE_COOLDOWN_MS) {
             TrackDebugLog.event(
                 "MOTION_WAKE_SKIPPED",
@@ -392,16 +598,37 @@ class LocationService : Service() {
      *   真的走出过 25 米。室内手持/滑动屏幕只会持续命中运动事件而没有位移，不应占用 GPS。
      */
     private fun highAccuracyActive(): Boolean {
+        // ★ 2026-12-01 卡死自愈后的 5 分钟内强制保持 GPS，避免刚重启又被降回 network
+        if (System.currentTimeMillis() < forceGpsUntil) return true
         if (!SettingUtils.locationMovingHighAccuracy) return false
         val md = cn.ppps.forwarder.relay.MotionDetector
-        if (!md.isMoving()) return false
-        return !md.isMovingWithoutDisplacement(MOVING_NO_DISPLACE_DOWNGRADE_MS)
+        if (!md.isMoving()) {
+            downgradeStartedAt = 0L
+            return false
+        }
+        if (!md.isMovingWithoutDisplacement(MOVING_NO_DISPLACE_DOWNGRADE_MS)) {
+            downgradeStartedAt = 0L
+            // 真实位移已发生：退避复位，下一次无位移再从头 3 分钟开始
+            highAccuracyRetryMs = HIGH_ACCURACY_RETRY_MS
+            return true
+        }
+        val now = System.currentTimeMillis()
+        if (downgradeStartedAt <= 0L) downgradeStartedAt = now
+        // ★ 降精度已持续当前退避间隔：重新开一轮 GPS 观察窗口，并把间隔翻倍（上限 30 分钟）。
+        //   若人确实走动了，2 分钟内会拿到 ≥25 米位移并通过 noteLocationMoved 复位退避。
+        if (now - downgradeStartedAt >= highAccuracyRetryMs) {
+            md.restartDisplacementWindow()
+            downgradeStartedAt = 0L
+            highAccuracyRetryMs = Math.min(highAccuracyRetryMs * 2, HIGH_ACCURACY_RETRY_MAX_MS)
+            return true
+        }
+        return false
     }
 
     private fun effectiveAccuracy(): Int =
         if (highAccuracyActive()) Criteria.ACCURACY_FINE else SettingUtils.locationAccuracy
 
-    private fun startLocationClient(reason: String, force: Boolean = false) {
+    private fun startLocationClient(reason: String, force: Boolean = false, forceHighAccuracy: Boolean = false) {
         val migrated = SettingUtils.migrateLowPowerLocationDefaults()
         if (migrated != null) {
             TrackDebugLog.event("LOW_POWER_MIGRATION", "changes" to migrated)
@@ -413,7 +640,8 @@ class LocationService : Service() {
             TrackDebugLog.event("LOCATION_START_SKIPPED", "reason" to reason, "detail" to "LOCATION_DISABLED")
             return
         }
-        if (App.LocationClient.isStarted()) {
+        val wasStarted = App.LocationClient.isStarted()
+        if (wasStarted) {
             if (!force) {
                 TrackDebugLog.event("LOCATION_START_SKIPPED", "reason" to reason, "detail" to "ALREADY_STARTED")
                 return
@@ -429,7 +657,9 @@ class LocationService : Service() {
             }
             val moving = cn.ppps.forwarder.relay.MotionDetector.isMoving()
             // ★ 2026-11-22 方案C：运动中但连续 2 分钟没有 25 米位移 ⇒ 视为原地活动，不开 GPS。
-            val highAccuracy = highAccuracyActive()
+            // ★ 2026-12-01 卡死自愈需要"强制 GPS"，否则重启后仍沿用低精度（真机 08:18:12 就是这样白重启）。
+            val highAccuracy = highAccuracyActive() ||
+                    (forceHighAccuracy && SettingUtils.locationMovingHighAccuracy)
             val noDisplace = moving && !highAccuracy && SettingUtils.locationMovingHighAccuracy
             val accuracy = if (highAccuracy) Criteria.ACCURACY_FINE else SettingUtils.locationAccuracy
             // ★★★ 2026-11-19【让GPS真正生效】：底层 com.github.pppscn:location 用
@@ -462,6 +692,12 @@ class LocationService : Service() {
             App.LocationClient.setLocationOption(locationOption)
             App.LocationClient.startLocation()
             clientAccuracy = accuracy
+            lastAccuracyChangeAt = System.currentTimeMillis()
+            // ★★★ 2026-11-28【BUG C】每次启动（冷启动 + 精度切换重启）都开 20 秒热身期：
+            //   期间只接受 hAcc<50m 的点，挡住重启瞬间的缓存帧与 hAcc=100 的坏首点。
+            cn.ppps.forwarder.relay.LocationTrackStore.onClientStarted()
+            // ★★★ 2026-11-28【BUG B】排 Doze 后备闹钟（每次启动重排，运动期间不会触发）
+            scheduleIdleAlarm()
             TrackDebugLog.event(
                 "LOCATION_START",
                 "reason" to reason,

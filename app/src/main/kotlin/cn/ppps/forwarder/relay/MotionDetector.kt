@@ -36,6 +36,13 @@ object MotionDetector {
     private const val TAG = "MotionDetector"
     private const val GRAVITY = 9.81f
     private const val MOTION_HOLD_MS = 30_000L
+    /**
+     * ★★★ 2026-11-27【BUG1】连续运动满该时长才算"一段真实行程"，才给一次 GPS 探测窗口。
+     *   原实现只要"距上次运动 ≥30s"就把无位移窗口重置成 2 分钟，室内拿起/放下手机
+     *   会反复触发高精度 GPS（真机 14 时 30.7 分钟 GPS、0 个轨迹点）。
+     *   真实出行是连续运动，30 秒内即可升到 GPS；零散微动只维持低精度。
+     */
+    private const val MOTION_SEGMENT_PROBE_MS = 30_000L
 
     /**
      * 可调灵敏度阈值（越小越灵敏）。三路检测共用同一档位，避免用户要记多套数值：
@@ -46,6 +53,8 @@ object MotionDetector {
     private fun threshold(): Float = SettingUtils.normalizedMotionThreshold()
     private const val MOTION_WAKE_THROTTLE_MS = 5_000L
     private const val MOTION_DEBUG_THROTTLE_MS = 1_000L
+    /** ★ 2026-11-24 传感器批处理最大延迟：1 秒内攒够数据再上报，降低息屏唤醒频率 */
+    private const val SENSOR_BATCH_LATENCY_US = 1_000_000
     /**
      * ★ 2026-11-20 TILT 独立日志节流：路1 与路4 常在同一帧同时命中，共用 1 秒节流会把
      *   TILT 全部吞掉（只剩 GRAVITY 记录），无法确认方向检测是否真的在执行。
@@ -77,6 +86,10 @@ object MotionDetector {
     private var lastMovedAt = 0L
     /** ★ 2026-11-22 方案C：本段连续运动的起始时间，用于识别「一直在动但原地没挪窝」。 */
     private var motionSegmentStartAt = 0L
+    /** ★ 2026-11-27 BUG1：当前运动段的起点（连续运动开始时间，仅用于判定是否已持续 30s）。 */
+    private var segmentStartAt = 0L
+    /** ★ 2026-11-27 BUG1：本段是否已获得 GPS 探测窗口（连续运动满 30s 或已确认 ≥25m 位移）。 */
+    private var segmentProbeGranted = false
     private var lastWakeNotifyAt = 0L
     private var lastDebugAt = 0L
     /** TILT 专用日志时间戳，避免被 GRAVITY 的同帧记录节流吞掉 */
@@ -239,13 +252,26 @@ object MotionDetector {
         }
         sensorManager = sm
         if (idleAnchorAt <= 0L) idleAnchorAt = System.currentTimeMillis()
+        // ★ 2026-11-27【BUG1】新进程/新服务从"无运动段"开始，避免残留上一轮的探测资格。
+        segmentStartAt = 0L
+        segmentProbeGranted = false
         resetSamplingState()
 
         val acc = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         if (acc != null) {
-            sm.registerListener(listener, acc, SensorManager.SENSOR_DELAY_NORMAL)
+            // ★ 2026-11-24 省电：优先用批处理模式，让传感器硬件攒 1 秒再批量上报，
+            //   减少息屏静止时 CPU 被 5Hz 回调频繁唤醒（对应系统"后台频繁刷新、耗电过快"提示）。
+            //   设备不支持批处理时回退到普通注册，运动判定最多延迟 1 秒。
+            val batched = try {
+                sm.registerListener(listener, acc, SensorManager.SENSOR_DELAY_NORMAL, SENSOR_BATCH_LATENCY_US)
+            } catch (e: Exception) {
+                false
+            }
+            if (!batched) {
+                sm.registerListener(listener, acc, SensorManager.SENSOR_DELAY_NORMAL)
+            }
             sensorAvailable = true
-            Log.i(TAG, "★ motion detector started")
+            Log.i(TAG, "★ motion detector started batched=$batched")
         } else {
             Log.w(TAG, "★ no accelerometer, try trigger sensors")
         }
@@ -311,9 +337,26 @@ object MotionDetector {
      */
     fun isMovingWithoutDisplacement(ms: Long): Boolean {
         if (!isMoving()) return false
+        // ★★★ 2026-11-27【BUG1】本段还没有获得 GPS 探测窗口（连续运动不足 30s、也没有确认位移）
+        //   ⇒ 一律视为"无位移"，不升 GPS。否则拿起手机 1~2 秒就能把精度抬到 FINE，
+        //   随后降级、再拿起再升，形成 14 时那种 30 分钟 GPS 空转。
+        if (!segmentProbeGranted) return true
         val base = if (lastMovedAt > motionSegmentStartAt) lastMovedAt else motionSegmentStartAt
         if (base <= 0L) return false
         return System.currentTimeMillis() - base >= ms
+    }
+
+    /**
+     * ★ 2026-11-22：重新开始一轮「是否有真实位移」的观察窗口。
+     *   原因：降为低精度后华为 network 只返回恒定兜底点（hAcc=500）并被精度过滤拒绝，
+     *   noteLocationMoved 永远不会触发，高精度会永久锁死。LocationService 据此周期性
+     *   用 GPS 重新试探一轮，真正走动了就能自动恢复。
+     */
+    fun restartDisplacementWindow() {
+        motionSegmentStartAt = System.currentTimeMillis()
+        // ★ 2026-11-27【BUG1】这是 LocationService 主动发起的 GPS 试探，必须同时授予探测窗口，
+        //   否则 isMovingWithoutDisplacement() 会一直返回 true，试探永远升不到高精度。
+        segmentProbeGranted = true
     }
 
     fun isSensorAvailable(): Boolean = sensorAvailable
@@ -334,6 +377,8 @@ object MotionDetector {
         idleAnchorAt = now
         // ★ 2026-11-22 方案C：位置确实挪了 ≥25 米，重置"无位移"计时，允许继续使用高精度 GPS。
         lastMovedAt = now
+        // ★ 2026-11-27【BUG1】已确认真实位移 ⇒ 本段获得探测资格（后续保持高精度，直到下一段）。
+        segmentProbeGranted = true
         TrackDebugLog.event(
             "LOCATION_MOVED_WAKE",
             "distM" to String.format("%.1f", distMeters),
@@ -346,12 +391,38 @@ object MotionDetector {
                          reason: String = "GRAVITY",
                          jerk: Float = 0f, stddev: Float = 0f, tiltDeg: Float = 0f) {
         val now = System.currentTimeMillis()
-        // ★ 2026-11-22 方案C：上一帧已超出运动保持期 ⇒ 这是一段新的运动，重置"无位移"观察窗口。
-        if (lastMotionAt <= 0L || now - lastMotionAt >= MOTION_HOLD_MS) {
-            motionSegmentStartAt = now
+        // ★★★ 2026-11-27【BUG1】新运动段不再立即重置"无位移"窗口（原实现在这里写
+        //   motionSegmentStartAt = now，等于每次拿起手机都发一张 2 分钟的 GPS 通行证）。
+        //   现在只记录段起点，等"连续运动满 30 秒"才授予探测窗口；零散微动维持低精度。
+        val newSegment = lastMotionAt <= 0L || now - lastMotionAt >= MOTION_HOLD_MS
+        if (newSegment) {
+            segmentStartAt = now
+            segmentProbeGranted = false
         }
         lastMotionAt = now
         idleAnchorAt = now
+        if (!segmentProbeGranted && segmentStartAt > 0L
+            && now - segmentStartAt >= MOTION_SEGMENT_PROBE_MS) {
+            segmentProbeGranted = true
+            motionSegmentStartAt = now
+            TrackDebugLog.event(
+                "MOTION_SEGMENT_PROBE",
+                "source" to source,
+                "segmentMs" to (now - segmentStartAt),
+                "lastMovedAt" to lastMovedAt
+            )
+            // 主动通知一次（不受 5 秒节流限制）：让 LocationService 立即升到 GPS，
+            // 而不是等到下一帧永远命中不了的运动事件或 30 秒巡检。
+            val probeListener = motionListener
+            if (probeListener != null) {
+                lastWakeNotifyAt = now
+                try {
+                    probeListener(source + "_SEGMENT")
+                } catch (e: Exception) {
+                    Log.w(TAG, "motion listener failed: ${e.message}")
+                }
+            }
+        }
         val listener = motionListener
         if (listener != null && now - lastWakeNotifyAt >= MOTION_WAKE_THROTTLE_MS) {
             lastWakeNotifyAt = now
