@@ -249,6 +249,10 @@ object PermissionInventory {
             list.add(RuntimeEntry("android.permission.READ_EXTERNAL_STORAGE", "存储（读）", "备份/文件读写"))
             list.add(RuntimeEntry("android.permission.WRITE_EXTERNAL_STORAGE", "存储（写）", "备份/文件读写"))
         }
+        // ★★★ 2026-12-21 Android 10(API 29) 起硬件步态检测 TYPE_STEP_DETECTOR 需要 ACTIVITY_RECOGNITION 运行时权限
+        if (Build.VERSION.SDK_INT >= 29) {
+            list.add(RuntimeEntry("android.permission.ACTIVITY_RECOGNITION", "运动与健身", "步态识别（步行/车程/玩手机分类）"))
+        }
         list
     }
 

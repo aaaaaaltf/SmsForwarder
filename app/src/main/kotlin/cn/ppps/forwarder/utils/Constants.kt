@@ -125,6 +125,9 @@ const val SP_LOCATION_TRACK_INTERVAL_SEC = "location_track_interval_sec"
 /** ★ 2026-11-20：一次性把老设备持久化的 20 秒采样迁移为 10 秒（仅当仍为旧默认 20 时） */
 const val SP_LOCATION_TRACK_INTERVAL_DENSE_MIGRATED = "location_track_interval_dense_20261120"
 
+/** ★ 2026-12-13：自动学习到的 Wi-Fi 路由器 BSSID 列表（逗号分隔，小写），用于诊断与在家识别 */
+const val SP_LEARNED_WIFI_BSSIDS = "learned_wifi_bssids"
+
 const val SP_BLUETOOTH = "enable_bluetooth"
 const val SP_BLUETOOTH_SCAN_INTERVAL = "bluetooth_scan_interval"
 const val SP_BLUETOOTH_IGNORE_ANONYMOUS = "bluetooth_ignore_anonymous"

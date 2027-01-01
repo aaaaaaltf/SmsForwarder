@@ -189,8 +189,8 @@ class SettingUtils private constructor() {
         //是否调试模式
         var enableDebugMode: Boolean by SharedPreference(SP_DEBUG_MODE, false)
 
-        //是否启用定位功能
-        var enableLocation: Boolean by SharedPreference(SP_LOCATION, false)
+        //是否启用定位功能（★ 2027-01-01 定位总开关：默认开，手动可关；关闭时不做任何定位）
+        var enableLocation: Boolean by SharedPreference(SP_LOCATION, true)
 
         //设置位置精度：2026-11-17 起默认低精度（省电），不再长期高精度
         var locationAccuracy: Int by SharedPreference(SP_LOCATION_ACCURACY, Criteria.ACCURACY_COARSE)
@@ -254,6 +254,10 @@ class SettingUtils private constructor() {
             locationTrackIntervalDenseMigrated = true
             return changed
         }
+
+        //★★★ 2026-12-13【连 Wi-Fi 关 GPS】自动学习到的 Wi-Fi 路由器 BSSID（逗号分隔，小写）。
+        //   仅用于诊断与未来白名单；当前策略是"连上任意 Wi-Fi 即关 GPS"，不依赖该列表做闸门。
+        var learnedWifiBssidsCsv: String by SharedPreference(SP_LEARNED_WIFI_BSSIDS, "")
 
         //是否跟随系统语言
         //var isFlowSystemLanguage: Boolean by SharedPreference(SP_IS_FLOW_SYSTEM_LANGUAGE, false)

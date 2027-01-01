@@ -262,10 +262,18 @@ class App : Application(), Configuration.Provider by Core {
             }
 
             //启动定位服务
+            // ★★★ 2026-12-31【加固】改用 startForegroundService（服务内部立刻 startForeground，通知不可见）：
+            //   Android 12+ 从后台（闹钟/广播重建进程）调用 startService 会被拦，之前看门狗即使唤醒进程
+            //   也可能拉不起定位服务。出现失败时 startServiceFromBackground 会自动回退 startService 并写日志。
+            // ★ 2027-01-01【定位总开关】以「远程定位」总开关(enableApiLocation)为准同步内部运行标记：
+            //   历史版本两标记可能不一致（旧默认 enable_location=false）；默认开，手动关闭后两者都为 false。
+            val apiLocOn = HttpServerUtils.enableApiLocation
+            if (SettingUtils.enableLocation != apiLocOn) {
+                SettingUtils.enableLocation = apiLocOn
+                Log.i(TAG, "★ 定位总开关同步: $apiLocOn（原运行标记不一致）")
+            }
             if (SettingUtils.enableLocation) {
-                val locationServiceIntent = Intent(this, LocationService::class.java)
-                locationServiceIntent.action = ACTION_START
-                startService(locationServiceIntent)
+                LocationService.startServiceFromBackground(this, "App.onCreate")
             }
 
         } catch (e: Exception) {

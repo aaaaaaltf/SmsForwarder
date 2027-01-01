@@ -559,6 +559,29 @@ object RelayServerHandler {
                     }
                 }
 
+                // ★ 2027-01-01 控制端「定位」总开关：payload "query"/空=查询，"1"=开，"0"=关
+                //   关闭：停定位服务 + 注销传感器/定时器 + 撤 15 分钟看门狗闹钟，仅保留中继接收命令；
+                //   开启：恢复总开关标记并拉起定位服务。
+                RelayCommands.CMD_LOCATION_SWITCH -> {
+                    val p = payloadText.trim().lowercase()
+                    if (p == "1" || p == "0") {
+                        val on = p == "1"
+                        if (on) {
+                            HttpServerUtils.enableApiLocation = true
+                            SettingUtils.enableLocation = true
+                            LocationService.startServiceFromBackground(App.context, "Controller")
+                            LocationService.scheduleWatchdog(App.context)
+                        } else {
+                            HttpServerUtils.enableApiLocation = false
+                            SettingUtils.enableLocation = false
+                            LocationService.stopBySwitch(App.context)
+                        }
+                        TrackDebugLog.event("LOCATION_SWITCH", "on" to on, "from" to "Controller")
+                    }
+                    val nowOn = HttpServerUtils.enableApiLocation && SettingUtils.enableLocation
+                    RelayCommands.RSP_LOCATION_SWITCH to success(mapOf("on" to nowOn))
+                }
+
                 RelayCommands.CMD_LOCATION -> {
                     // ★ 2026-11-10 修复"权限已授权却提示被禁用"的误报（同短信）：
                     //   定位开关默认关闭（HttpServerUtils 第 42 行），原文案与权限无关却极易被误解；
@@ -573,7 +596,7 @@ object RelayServerHandler {
                     }
                     if (!HttpServerUtils.enableApiLocation) {
                         Log.w(TAG, "[权限误报修复] 定位查询被拒：定位权限已授予，但被控端「远程定位」开关关闭")
-                        return RelayCommands.RSP_LOCATION to error("被控端已关闭「远程定位」功能（权限已授予），请在手机被控端 App 的「服务端」页开启后重试")
+                        return RelayCommands.RSP_LOCATION to error("被控端已关闭定位（请在控制端地图定位页点顶部「定位:关」重新开启后重试）")
                     }
                     // ★ 2026-11-10 定位默认开启配套：冷启动后本地定位服务可能尚未运行，
                     //   先按需拉起并等待首次定位写回缓存，避免控制端拿到 0.0 坐标。
@@ -593,7 +616,7 @@ object RelayServerHandler {
                         return RelayCommands.RSP_TRACK_QUERY to error("被控端未授予定位权限，请在手机系统设置中授权后重试")
                     }
                     if (!HttpServerUtils.enableApiLocation) {
-                        return RelayCommands.RSP_TRACK_QUERY to error("被控端已关闭「远程定位」功能（权限已授予），请在手机被控端 App 的「服务端」页开启后重试")
+                        return RelayCommands.RSP_TRACK_QUERY to error("被控端已关闭定位（请在控制端地图定位页点顶部「定位:关」重新开启后重试）")
                     }
                     val seg = payloadText.split("|")
                     val startMs = seg.getOrNull(0)?.trim()?.toLongOrNull() ?: 0L
@@ -616,6 +639,8 @@ object RelayServerHandler {
                         "points" to points,
                         "intervalSec" to intervalSec,
                         "moving" to MotionDetector.isMoving(),
+                        "highAccuracy" to LocationService.isHighAccuracyNow(),
+                        "trackActive" to LocationService.isRunning,
                         "motionThreshold" to SettingUtils.normalizedMotionThreshold(),
                     ))
                 }

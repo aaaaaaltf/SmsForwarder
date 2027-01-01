@@ -274,27 +274,8 @@ class ServerFragment : BaseFragment<FragmentServerBinding?>(), View.OnClickListe
             if (isChecked) checkContactsPermission(forAdd = true)
         }
 
-        binding!!.sbApiLocation.isChecked = HttpServerUtils.enableApiLocation
-        binding!!.sbApiLocation.setOnCheckedChangeListener { _: CompoundButton?, isChecked: Boolean ->
-            // 检查系统定位服务是否开启（权限已在授权时校验），而非应用内设置项
-            if (isChecked && !LocationUtils.isLocationEnabled(requireContext())) {
-                XToastUtils.error(getString(R.string.api_location_permission_tips))
-                binding!!.sbApiLocation.isChecked = false
-                return@setOnCheckedChangeListener
-            }
-            if (isChecked) {
-                //自动启用应用内GPS定位服务，确保远程定位能获取实时位置
-                SettingUtils.enableLocation = true
-                try {
-                    val intent = Intent(requireContext(), LocationService::class.java)
-                    intent.action = ACTION_START
-                    requireContext().startService(intent)
-                } catch (e: Exception) {
-                    Log.e(TAG, "启动定位服务失败: ${e.message}")
-                }
-            }
-            HttpServerUtils.enableApiLocation = isChecked
-        }
+        // ★ 2027-01-01【定位总开关】开关已移至控制端（MapActivity 顶部「定位:开/关」，
+        //   走 CMD_LOCATION_SWITCH 命令）；被控端不再提供该开关行，row_api_location 保持 gone。
 
         binding!!.sbApiQueryBattery.isChecked = HttpServerUtils.enableApiBatteryQuery
         binding!!.sbApiQueryBattery.setOnCheckedChangeListener { _: CompoundButton?, isChecked: Boolean ->
@@ -1536,10 +1517,6 @@ class ServerFragment : BaseFragment<FragmentServerBinding?>(), View.OnClickListe
             "android.permission.READ_PHONE_STATE", "android.permission.READ_CALL_LOG")
         apply(b.rowApiContacts, null, "android.permission.READ_CONTACTS")
         apply(b.rowApiAddContacts, null, "android.permission.WRITE_CONTACTS")
-        apply(b.rowApiLocation, null,
-            "android.permission.ACCESS_FINE_LOCATION",
-            "android.permission.ACCESS_BACKGROUND_LOCATION",
-            "system_location_switch")
         apply(b.rowApiBattery, null)   // 无授权依赖 → 视为已完成，不显示
         apply(b.rowApiScreen, null, "media_projection")
         apply(b.rowApiCamera, null, "android.permission.CAMERA")

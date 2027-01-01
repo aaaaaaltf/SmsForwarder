@@ -47,6 +47,8 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- ★★★ 2026-12-21 步态检测（硬件 TYPE_STEP_DETECTOR），用于 ActivityClassifier 区分步行/车程/玩手机；Android 10+ 需运行时授权 -->
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 远程查短信 -->
     <uses-permission android:name="android.permission.READ_SMS" />
@@ -305,6 +307,12 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- ★★★ 2026-12-31【无通知保活加固】JobScheduler 15 分钟看门狗（与 AlarmManager 看门狗互为备份，见 WatchdogJobService） -->
+        <service
+            android:name=".receiver.WatchdogJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <provider
             android:name="androidx.startup.InitializationProvider"

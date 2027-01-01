@@ -93,6 +93,9 @@ class RelayServerService : Service() {
         /** ★ 省电：灭屏且无控制端连接时的状态上报间隔 */
         private const val STATE_REPORT_IDLE_MS = 30000L
 
+        /** ★ 2027-01-01 定位总开关关闭且无控制端在线时的状态上报间隔（10 分钟，降低唤醒省电） */
+        private const val STATE_REPORT_LOCATION_OFF_IDLE_MS = 600_000L
+
         /** ★★★ 2026-11-14 中继会话连续离线多久才强制重拨重注册（状态节拍 5s，故 10s = 两轮） */
         private const val RELAY_DOWN_REBUILD_MS = 10_000L
 
@@ -616,6 +619,35 @@ class RelayServerService : Service() {
      *  - 摄像头 / 屏幕 / 麦克风任一路媒体流仍在推（会话进行中一律全速）
      * 只用于决定"发现类/状态类"周期任务的频率，不影响任何数据传输通路。
      */
+    /**
+     * ★ 2027-01-01 状态上报间隔：
+     *  - 定位总开关关闭、且无控制端在线/推流（无论亮屏与否）→ 10 分钟一次（USER 要求：从 5 分钟改为 10 分钟；
+     *    中继断线由 RelayServerClient 自身的 20~40s 读空闲检测/重连兜底，不依赖本节奏）；
+     *  - 其余沿用原策略：忙（亮屏/控制端在线/推流）5 秒，待机 30 秒。
+     */
+    private fun nextStateReportInterval(): Long {
+        val locationOff = !SettingUtils.enableLocation &&
+            !cn.ppps.forwarder.utils.HttpServerUtils.enableApiLocation
+        if (locationOff && !isControllerActive()) return STATE_REPORT_LOCATION_OFF_IDLE_MS
+        return if (isBusyNow()) STATE_REPORT_BUSY_MS else STATE_REPORT_IDLE_MS
+    }
+
+    /** 是否有控制端在线 / 有媒体流在推（不含"仅本机亮屏"） */
+    private fun isControllerActive(): Boolean {
+        if (isControllerOnline) return true
+        try {
+            if (listener?.hasController() == true) return true
+            if (tsDirectClients.values.any { it.isConnected() }) return true
+            if (cn.ppps.forwarder.relay.CameraStreamManager.isStreaming()) return true
+            if (cn.ppps.forwarder.relay.ScreenStreamManager.isStreaming()) return true
+            if (cn.ppps.forwarder.relay.MicrophoneStreamManager.isStreaming()) return true
+        } catch (e: Exception) {
+            Log.w(TAG, "控制端在线判断异常(按在线处理): ${e.message}")
+            return true
+        }
+        return false
+    }
+
     private fun isBusyNow(): Boolean {
         if (isScreenOn()) return true
         if (isControllerOnline) return true
@@ -991,7 +1023,7 @@ class RelayServerService : Service() {
                     } catch (e: Exception) {
                         Log.w(TAG, "设备状态上报异常: ${e.message}")
                     }
-                    scheduleStateReport(if (isBusyNow()) STATE_REPORT_BUSY_MS else STATE_REPORT_IDLE_MS)
+                    scheduleStateReport(nextStateReportInterval())
                 }
             }, delayMs)
         } catch (e: IllegalStateException) {

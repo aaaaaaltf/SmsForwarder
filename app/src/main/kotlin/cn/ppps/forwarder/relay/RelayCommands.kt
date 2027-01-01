@@ -170,6 +170,15 @@ object RelayCommands {
     /** 查询定位 */
     const val CMD_LOCATION = "sflocqry0000"
 
+    /** ★ 2027-01-01 控制端「定位」总开关（控制端→被控端）
+     *  负载: "query"（或空=查询） / "1"=开启 / "0"=关闭
+     *  响应: [RSP_LOCATION_SWITCH]，data = {"on": true/false}
+     *  关闭后被控端不进行任何定位（停定位服务、注销传感器与定时器、撤看门狗闹钟），仅保留中继接收命令。 */
+    const val CMD_LOCATION_SWITCH = "sflocsw00000"
+
+    /** 定位总开关响应 */
+    const val RSP_LOCATION_SWITCH = "sflocswrsp00"
+
     /** 历史轨迹查询（控制端→被控端）
      *  负载: `startMs|endMs|maxPoints`（ASCII 数字，可只传前两段）
      *  响应: [RSP_TRACK_QUERY]，data = {"points":[{"t":毫秒,"lng":..,"lat":..}...],"total":N,"intervalSec":N,"moving":bool}
